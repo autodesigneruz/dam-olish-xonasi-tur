@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta name="robots" content="noindex, nofollow" />
+        <title>Dam olish xonasi</title>
+        <meta charset="UTF-8" />
+        <meta
+            name="viewport"
+            content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+        />
+        <base href="" />
+        <link rel="stylesheet" href="./index.css" />
+
+        <!--
+            The viewer fills whatever contains it. In the standalone document that is the page,
+            so make the page fill the viewport. This lives here rather than in index.css because
+            a host page linking the stylesheet must not have its own body restyled.
+        -->
+        <style>
+            html,
+            body {
+                height: 100%;
+                margin: 0;
+                overflow: hidden;
+            }
+        </style>
+
+        <!--
+            Single injection seam. `renderViewerHtml` replaces the contents of this block to
+            supply asset urls and inline settings, so anything generating a page around the
+            viewer goes through that function rather than pattern-matching this document.
+            Left as `null` for the standalone case.
+        -->
+        <script type="application/json" id="sse-bootstrap">{"contentUrl": "./scene_vr.ply", "settingsUrl": "./settings.json", "collisionUrl": "./collision.glb", "flags": {"noanim": true, "renderer": "webgl", "nofx": true}}</script>
+
+        <script type="module">
+            const createImage = (url) => {
+                const img = new Image();
+                img.src = url;
+                return img;
+            };
+
+            const url = new URL(location.href);
+
+            // Embedder-supplied defaults. URL params take precedence over the asset urls below,
+            // so an embed can still be overridden per-instance (e.g. `?skybox=` to preview a
+            // different sky). Inline `settings` is the exception: it wins over `?settings=`, so a
+            // published experience cannot be repointed at someone else's settings file.
+            const bootstrap = JSON.parse(document.getElementById('sse-bootstrap').textContent) ?? {};
+            if (/Android|iPhone|iPad|Mobi/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform))) ;
+
+            const posterUrl = url.searchParams.get('poster') ?? bootstrap.posterUrl ?? null;
+            const skyboxUrl = url.searchParams.get('skybox') ?? bootstrap.skyboxUrl ?? null;
+            const collisionUrl =
+                url.searchParams.get('collision') ?? url.searchParams.get('voxel') ?? bootstrap.collisionUrl ?? null;
+            const settingsUrl = url.searchParams.get('settings') ?? bootstrap.settingsUrl ?? './settings.json';
+            const contentUrl = url.searchParams.get('content') ?? bootstrap.contentUrl ?? './scene.compressed.ply';
+            // the bootstrap's alone: a url param would let a link run any wasm in this origin
+            const gsafDecoderUrl = bootstrap.gsafDecoderUrl ?? null;
+            const zstdDecoderUrl = bootstrap.zstdDecoderUrl ?? null;
+
+            // Names the bootstrap's contentUrl when the url itself has no usable name (a data:
+            // uri, say) — the splat format is chosen by the name's extension. Ignored when a
+            // ?content= override replaces the url it describes.
+            const contentFilename = url.searchParams.has('content') ? null : (bootstrap.contentFilename ?? null);
+
+            // Flags: a url param wins, then the bootstrap's flags (the embedder's defaults for this
+            // document), then createViewer's own default. A switch param such as `?noanim` can only
+            // turn its flag on; `hpr` and `aa` take a value, so they can turn it either way
+            const flags = bootstrap.flags ?? {};
+            const param = (name) => url.searchParams.get(name);
+            const has = (name) => url.searchParams.has(name);
+            const enabled = (name) => ['', '1', 'true', 'enable'].includes(param(name));
+            const flag = (name) => (has(name) ? true : flags[name]);
+
+            const renderer = has('webgl') ? 'webgl' : (flags.renderer ?? 'webgpu');
+
+            const budget = has('budget') ? Number(param('budget')) : flags.budget;
+
+            // The engine's octree and lcc2 parsers fetch lod-meta.json and .lcc2 files themselves
+            // and ignore a prefetched response, so starting one here would download the metadata
+            // twice, and the spz parser cannot read a prefetched response. Every other splat
+            // parser consumes it, so they keep the head start. `isPrefetchable` in src/index.ts
+            // applies the same rule for embedders that do not pass `contents`.
+            const contentName = (
+                contentFilename ??
+                new URL(contentUrl, location.href).pathname.split('/').pop() ??
+                ''
+            ).toLowerCase();
+            const prefetchContent =
+                contentName !== 'lod-meta.json' && !contentName.endsWith('.lcc2') && !contentName.endsWith('.spz');
+
+            // createViewer's options, minus the container and the settings. The poster image and
+            // the content fetch start here, before the module bundle has arrived.
+            const sseOptions = {
+                contentUrl,
+                contentFilename,
+                posterUrl,
+                skyboxUrl,
+                collisionUrl,
+                gsafDecoderUrl,
+                zstdDecoderUrl,
+                poster: posterUrl && createImage(posterUrl),
+                contents: prefetchContent ? fetch(contentUrl) : undefined,
+                ui: has('noui') ? false : flags.ui,
+                reticle: flag('reticle'),
+                noanim: flag('noanim'),
+                nofx: flag('nofx'),
+                hpr: has('hpr') ? enabled('hpr') : flags.hpr,
+                ministats: flag('ministats'),
+                colorize: flag('colorize'),
+                renderer,
+                aa: has('aa') ? enabled('aa') : flags.aa,
+                stochastic: has('stochastic')
+                    ? param('stochastic') === 'mobile'
+                        ? 'mobile'
+                        : param('stochastic') === 'off'
+                          ? 'off'
+                          : true
+                    : flags.stochastic,
+                splatSource: param('splatSource') ?? flags.splatSource,
+                variant: param('variant') ?? flags.variant,
+                budget,
+                framesInFlight: has('fif') ? Number(param('fif')) : flags.framesInFlight,
+                heatmap: flag('heatmap'),
+                fullload: flag('fullload'),
+                vr: flag('vr'),
+                debug: flag('debug'),
+                lang: param('lang') ?? flags.lang,
+                // the standalone document is the one place the window.* hooks belong
+                exposeGlobals: true
+            };
+
+            window.sse = {
+                options: sseOptions,
+                settings: bootstrap.settings ?? fetch(settingsUrl).then((response) => response.json())
+            };
+        </script>
+    </head>
+    <body>
+        <!-- Application Script -->
+        <script type="module">
+            import { createViewer } from './index.js';
+
+            const { options, settings } = window.sse;
+
+            // the viewer builds its own subtree (canvas, ui, icons) inside the container; the
+            // standalone document's container is the page itself
+            const viewer = await createViewer({ container: document.body, settings, ...options });
+            // start on foot as soon as the collision data is there
+            const t = setInterval(() => {
+                const s = viewer.state;
+                if (!s.loaded || !s.walkAllowed) return;
+                clearInterval(t);
+                if (s.cameraMode !== 'walk') viewer.toggleWalk();
+            }, 200);
+        </script>
+    <script>
+// Hands-free walking for phone VR (cardboard): look at a spot on the floor and hold still, the ring marks it, then you are there.
+// Uses the viewer's own teleport (same checks for floor, walls and furniture) through a pretend input source at the eyes.
+// Steps aside as soon as a real controller or hand is present. A screen tap (the cardboard's button) keeps working as the viewer has it.
+(() => {
+    const HOLD = 1.4, STILL = 0.3, REST = 1.0;          // seconds to hold, metres of wobble allowed, seconds before the next step
+    const start = () => {
+        const app = window.app; if (!app) return setTimeout(start, 300);
+        let nav = null;
+        app.root.forEach((e) => { for (const s of e.script?.scripts ?? []) if (typeof s.tryTeleport === 'function') nav = s; });
+        if (!nav) return setTimeout(start, 300);
+        const cam = nav._cameraEntity ?? nav.entity.children[0];
+        const V = cam.getPosition().constructor, o = new V(), d = new V(), last = new V();
+        const eye = { grip: null, gamepad: null, hand: null, getOrigin: () => { o.copy(cam.getPosition()); o.y -= 0.35; return o; }, getDirection: () => d.copy(cam.forward) };
+        let held = 0, rest = 0;
+        const state = window.vrDwell = { eye, nav, steps: 0, force: false };
+        app.on('prerender', () => {     // after the viewer has drawn its aim: no ribbon in front of the face, only a ring that closes while you hold
+            const v = nav._arcVisuals.get(eye); if (!v) return;
+            v.entity.enabled = false; const s = nav.teleportIndicatorRadius * 2 * Math.max(0.15, 1 - held / HOLD); v.ringEntity.setLocalScale(s, 1, s);
+        });
+        app.on('update', (dt) => {
+            const real = app.xr?.input?.inputSources.some((s) => s.targetRayMode === 'tracked-pointer' || s.hand || s.targetRayMode === 'transient-pointer');
+            const on = (app.xr?.active && app.xr.type === 'immersive-vr' && !real) || state.force;
+            const down = cam.forward.y < -0.3 && cam.forward.y > -0.93;      // about 17 to 68 degrees below the horizon
+            rest -= dt;
+            if (!on || !down || rest > 0) { held = 0; if (nav._inputSources.has(eye)) { nav._activePointers.set(eye, false); } return; }
+            nav._inputSources.add(eye); nav._activePointers.set(eye, true);
+            const hit = nav._arcHits.get(eye);
+            if (!hit?.valid || hit.point.distance(last) > STILL) { held = 0; if (hit) last.copy(hit.point); return; }
+            held += dt;
+            if (held >= HOLD) { nav.tryTeleport(eye); state.steps++; held = 0; rest = REST; }
+        });
+    };
+    start();
+})();
+</script>
+</body>
+</html>
